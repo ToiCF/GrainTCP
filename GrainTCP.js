@@ -3,9 +3,11 @@ import { connect as sockConnect } from 'cloudflare:sockets';
 // 免费计划下单个 Worker 调用的 CPU 预算会被大流量耗尽（exceededCpu → 断流）。绑定 RELAY 时把 WebSocket 交给按 colo 共享的
 // Durable Object：DO 每条入站消息/请求都把 CPU 预算重置为 30s，Worker 只透传 101 响应，不再参与逐帧转发。
 export class GrainRelay { constructor(state, env) { this.env = env; } fetch(req) { return ws(req, this.env, { connect: sockConnect }); } }
-// 延迟/稳定平衡：默认 / 走 DO（大流量不断流）；/lite 直接在 Worker 内转发，省掉 Worker→DO 一跳，新连接更快、已连 RTT 更低，
-// 但长时间大流量可能触发免费计划 CPU 上限。注意：DO stub 绑定创建它的请求，不能跨请求缓存。
-const route = (req, env = {}) => { if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return new Response('GrainTCP ready'); return env.RELAY && !req.url.includes('/lite') ? env.RELAY.get(env.RELAY.idFromName('colo:' + (req.cf?.colo || 'x'))).fetch(req) : ws(req, env); };
+// 延迟/稳定平衡：默认 / 走 DO（大流量不断流）；只有 pathname 为 /lite 才直接在 Worker 内转发，省掉 Worker→DO 一跳，
+// 但长时间大流量可能触发免费计划 CPU 上限。DO 不可用（免费 duration 额度耗尽/过载/异常）时退回直连，节点不至于整体断开。
+// 注意：DO stub 绑定创建它的请求，不能跨请求缓存。
+const viaDO = async (req, env) => { try { const res = await env.RELAY.get(env.RELAY.idFromName('colo:' + (req.cf?.colo || 'x'))).fetch(req); if (res?.status === 101) return res; } catch {} return ws(req, env); };
+const route = (req, env = {}) => { if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return new Response('GrainTCP ready'); return env.RELAY && !/^\/lite\/?$/.test(new URL(req.url).pathname) ? viaDO(req, env) : ws(req, env); };
 export default { fetch: route }; const hex = c => (c > 64 ? c + 9 : c) & 0xF;
 const idB = new Uint8Array(16), dec = new TextDecoder(); for (let i = 0, p = 0, c, h; i < 16; i++) { c = CFG.id.charCodeAt(p++); c === 45 && (c = CFG.id.charCodeAt(p++)); h = hex(c); c = CFG.id.charCodeAt(p++); c === 45 && (c = CFG.id.charCodeAt(p++)); idB[i] = h << 4 | hex(c); }
 const [I0, I1, I2, I3, I4, I5, I6, I7, I8, I9, I10, I11, I12, I13, I14, I15] = idB;
