@@ -2,7 +2,7 @@
   "name": "graintcp",
   "private": true,
   "type": "module",
-  "scripts": {"test": "node --test test"},
+  "scripts": {"test": "node --test test/*.mjs"},
   "dependencies": {
     "@noble/ciphers": "2.5.0",
     "@noble/hashes": "2.5.0"
