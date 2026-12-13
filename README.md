@@ -1,4 +1,6 @@
-# GrainTCP
+# Plan integration note
+
+The repository currently contains the baseline transport split and pure framing codecs. The full VMess/SS protocol implementations are being added in isolated worktrees and must be merged only after their own interoperability tests pass.
 
 `GrainTCP.js` 是一个基于 Cloudflare Workers 的 WebSocket TCP relay 实现，重点不在附加协议功能，而在于围绕真实代理路径收敛小包传输优化。
 
