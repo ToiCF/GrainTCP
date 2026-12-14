@@ -8,7 +8,10 @@ export function route(req, env = {}, direct, httpHandler = http) {
     if (!env.RELAY || /^\/lite\/?$/.test(pathname)) return direct(req, env);
     return viaDO(req, env, direct);
   }
-  if (req.method === 'POST' && (new URL(req.url).pathname.startsWith('/xh') || new URL(req.url).pathname.endsWith('/Tun'))) return viaDOHttp(req, env, httpHandler);
+  if (req.method === 'POST' || req.method === 'PUT' || req.method === 'GET') {
+    const path = new URL(req.url).pathname;
+    if (path.startsWith('/xh') || path.endsWith('/Tun')) return viaDOHttp(req, env, httpHandler);
+  }
   return readyResponse();
 }
 

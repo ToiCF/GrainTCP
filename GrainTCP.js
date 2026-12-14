@@ -1,6 +1,6 @@
 import { connect as sockConnect } from 'cloudflare:sockets';
 import { route } from './src/route.mjs';
-import { http } from './src/http-relay.mjs';
+import { http, isCarrierRequest } from './src/http-relay.mjs';
 import { ws } from './src/relay.mjs';
 
 const CFG = {
@@ -12,13 +12,13 @@ const CFG = {
 export class GrainRelay {
   constructor(state, env) { this.env = env; }
   fetch(req) {
-    if (!req.headers.get('Upgrade') && req.method === 'POST') return http(req, this.env);
+    if (!req.headers.get('Upgrade') && isCarrierRequest(req)) return http(req, this.env, { connect: sockConnect });
     return ws(req, this.env, { connect: sockConnect });
   }
 }
 
 export default { fetch: (req, env) => {
   const makeDirect = (r, e) => ws(r, e, { connect: sockConnect });
-  return route(req, env, makeDirect, (r, e) => http(r, e));
+  return route(req, env, makeDirect, (r, e) => http(r, e, { connect: sockConnect }));
 } };
 export { CFG };
