@@ -4,6 +4,7 @@ import { md5 } from '@noble/hashes/legacy.js';
 import { shake128 } from '@noble/hashes/sha3.js';
 import { decodeGostRequest, encodeGostResponse } from './frame/gost.mjs';
 import { uuidBytes } from './dial.mjs';
+import { createMuxRelay } from './mux-relay.mjs';
 import {
   COMMAND,
   KDF_SALT,
@@ -33,6 +34,11 @@ const PATH_PROTOCOLS = Object.freeze({
   '/ss2022': 'ss2022',
   '/tss': 'trojan-ss',
   '/gost': 'gost',
+  '/smux': 'smux',
+  '/singmux': 'sing-mux',
+  '/gost-mux': 'gost-mux',
+  '/v2mux': 'legacy-v2mux',
+  '/xudp': 'xudp-dns',
 });
 
 const EMPTY = new Uint8Array(0);
@@ -299,6 +305,22 @@ function gostStream(env) {
   };
 }
 
+function muxStream(kind, env) {
+  const dial = env.__dial;
+  if (typeof dial !== 'function') throw new Error(`${kind} dial is not configured`);
+  const options = { uuid: env.VLESS_UUID || env.UUID || DEFAULT_VLESS_UUID, dial, username: env.GOST_USER, password: env.GOST_PASS, onOutput: env.__onOutput };
+  if (kind === 'legacy-v2mux') options.ss = { method: env.SS_METHOD, password: env.SS_PASSWORD };
+  if (kind === 'xudp-dns') options.dnsConnector = env.__dnsConnector;
+  const adapter = createMuxRelay(kind, options);
+  return {
+    mux: true,
+    feed(input) { return adapter.feed(input); },
+    async close() { return adapter.close(); },
+    async finish() { return adapter.finish(); },
+    encodeDownstream() { return EMPTY; },
+  };
+}
+
 export function createProtocolSession(name, env = {}) {
   switch (name) {
     case 'vless': {
@@ -328,6 +350,12 @@ export function createProtocolSession(name, env = {}) {
     }
     case 'gost':
       return gostStream(env);
+    case 'smux':
+    case 'sing-mux':
+    case 'gost-mux':
+    case 'legacy-v2mux':
+    case 'xudp-dns':
+      return muxStream(name, env);
     default:
       throw new Error(`unsupported WebSocket protocol: ${name}`);
   }

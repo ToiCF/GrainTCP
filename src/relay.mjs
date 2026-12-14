@@ -112,9 +112,10 @@ export function createWsDispatcher(options = {}) {
     })();
   };
 
+  const sessionEnv = { ...env, __dial: (host, port) => dial(fetcher, host, port, proxy, concurrentDials), __dnsConnector: async host => dial(fetcher, host, 53, proxy, concurrentDials) };
   const ensureSession = () => {
     if (!protocol) throw new Error(`unsupported WebSocket pathname: ${pathname}`);
-    return session ||= createProtocolSession(protocol, env);
+    return session ||= createProtocolSession(protocol, sessionEnv);
   };
 
   const connect = async (address, initialPayload) => {
@@ -127,10 +128,15 @@ export function createWsDispatcher(options = {}) {
 
   const process = async data => {
     const current = ensureSession();
-    const result = current.feed(data);
-    if (result.response?.length) await sendWithBackpressure(result.response);
-    if (!socket && result.ready) await connect(result.address, result.payload);
-    else if (socket && result.payload.length) await writer.write(result.payload);
+    const result = current.mux ? await current.feed(data) : current.feed(data);
+    if (current.mux) {
+      for (const output of result || []) await sendWithBackpressure(output);
+      return;
+    }
+    if (!socket && result.ready) {
+      if (result.response?.length) await sendWithBackpressure(result.response);
+      await connect(result.address, result.payload);
+    } else if (socket && result.payload.length) await writer.write(result.payload);
   };
 
   const drain = () => {
