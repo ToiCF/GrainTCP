@@ -1,6 +1,5 @@
 import { isWebSocket, readyResponse } from './http.mjs';
 import { http } from './http-relay.mjs';
-import { createProtocol } from './protocol-registry.mjs';
 
 export function route(req, env = {}, direct, httpHandler = http) {
   if (isWebSocket(req)) {
