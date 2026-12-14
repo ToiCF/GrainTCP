@@ -1,27 +1,223 @@
 import { dial } from './dial.mjs';
-import { parseClientHello } from './tls.mjs';
 import { wsResponse } from './http.mjs';
+import { createProtocolSession, protocolForPath, toBytes, validateProtocolConfig } from './ws-protocols.mjs';
 
-const CONFIG = { chunk: 64 * 1024, pack: 32 * 1024, direct: 8 * 1024, high: 2 * 1024 * 1024, low: 512 * 1024, upPack: 20 * 1024, maxED: 8 * 1024, concur: 4 };
+const CONFIG = Object.freeze({
+  queueLimit: 8 * 1024 * 1024,
+  highWaterMark: 2 * 1024 * 1024,
+  lowWaterMark: 512 * 1024,
+  maxEarlyData: 8 * 1024,
+  concurrentDials: 4,
+});
 
-const toU8 = d => d instanceof Uint8Array ? d : ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d);
-const queue = cap => { const q = []; let bytes = 0; return {
-  get empty() { return q.length === 0; }, get bytes() { return bytes; }, clear() { q.length = 0; bytes = 0; },
-  sow(d) { const u = toU8(d); if (!u.length) return true; if (bytes + u.length > cap) return false; q.push(u); bytes += u.length; return true; },
-  take() { const d = q.shift(); if (d) bytes -= d.length; return d || null; },
-  bundle(first) { let d = first || this.take(); if (!d) return [null, false]; if (d.length >= cap || q.length === 0) return [d, false]; const out = new Uint8Array(Math.min(cap, d.length + bytes)); let o = 0; out.set(d, o); o += d.length; while (q.length && o + q[0].length <= cap) { const x = this.take(); out.set(x, o); o += x.length; } return [out.subarray(0, o), true]; }
-}; };
-const addr = (t, b) => t === 1 ? [...b].join('.') : t === 2 ? new TextDecoder().decode(b) : Array.from({ length: 8 }, (_, i) => ((b[i * 2] << 8) | b[i * 2 + 1]).toString(16)).join(':');
-const vlessHead = d => { if (d.length < 18 || d[0] !== 1) return null; const commandAt = 18 + d[17]; if (commandAt >= d.length || d[commandAt] !== 1 || commandAt + 4 > d.length) return null; const p = (d[commandAt + 1] << 8) | d[commandAt + 2], t = d[commandAt + 3]; let l, o = commandAt + 4; if (t === 1) l = 4; else if (t === 2) { if (o >= d.length) return null; l = d[o++]; } else if (t === 3) l = 16; else return null; if (o + l > d.length) return null; return { host: addr(t, d.subarray(o, o + l)), port: p, rest: d.subarray(o + l) }; };
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function downlink(readable, server, tls) { const r = readable.getReader(); let buf = new Uint8Array(CONFIG.pack), fill = 0, timer = 0; const flush = () => { if (timer) { clearTimeout(timer); timer = 0; } if (fill) { server.send(buf.subarray(0, fill)); fill = 0; } }; try { for (;;) { const { done, value } = await r.read(); if (done) break; const v = toU8(value); tls.feed(v); if (v.length >= CONFIG.direct) { flush(); server.send(v); } else { if (fill + v.length > buf.length) flush(); buf.set(v, fill); fill += v.length; timer ||= setTimeout(flush, 0); } } } catch {} finally { flush(); try { r.releaseLock(); } catch {} } }
+function makeQueue(limit) {
+  const entries = [];
+  let size = 0;
+  return {
+    get empty() { return entries.length === 0; },
+    get bytes() { return size; },
+    push(value) {
+      const data = toBytes(value);
+      if (!data.length) return true;
+      if (size + data.length > limit) return false;
+      entries.push(data);
+      size += data.length;
+      return true;
+    },
+    shift() {
+      const data = entries.shift() || null;
+      if (data) size -= data.length;
+      return data;
+    },
+    clear() { entries.length = 0; size = 0; },
+  };
+}
 
-export async function ws(req, env, out = {}) {
-  const [client, server] = Object.values(new WebSocketPair()); server.accept({ allowHalfOpen: true }); server.binaryType = 'arraybuffer';
-  const fetcher = out.connect ? out : req.fetcher; const proxy = env.PROXYIP || ''; const q = queue(8 * 1024 * 1024); const tls = parseClientHello(); let socket, writer, busy = false, closed = false;
-  const stop = () => { if (closed) return; closed = true; q.clear(); try { writer?.releaseLock(); } catch {} try { socket?.close(); } catch {} try { server.close(); } catch {} };
-  const drain = async () => { if (busy || closed) return; busy = true; try { for (;;) { const [d] = q.bundle(); if (!d) break; if (!socket) { const h = vlessHead(d); if (!h) return stop(); server.send(Uint8Array.of(1, 0)); socket = await dial(fetcher, h.host, h.port, proxy, CONFIG.concur); writer = socket.writable.getWriter(); tls.up(h.rest); if (h.rest.length) await writer.write(h.rest); downlink(socket.readable, server, tls).finally(stop); } else await writer.write(d); } } catch { stop(); } finally { busy = false; if (!q.empty && !closed) drain(); } };
-  const ed = req.headers.get('sec-websocket-protocol'); if (ed && ed.length <= CONFIG.maxED * 4 / 3 + 4) { try { q.sow(Uint8Array.fromBase64(ed, { alphabet: 'base64url' })); drain(); } catch { stop(); } }
-  server.addEventListener('message', e => { if (!closed && q.sow(e.data)) drain(); else stop(); }); server.addEventListener('close', stop); server.addEventListener('error', stop);
+function decodeEarlyData(value) {
+  if (!value) return null;
+  const encoded = String(value);
+  if (encoded.length > CONFIG.maxEarlyData * 4 / 3 + 4) throw new Error('WebSocket early data is too large');
+  const normalized = encoded.replaceAll('-', '+').replaceAll('_', '/');
+  const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+  const binary = atob(padded);
+  const data = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) data[i] = binary.charCodeAt(i);
+  return data;
+}
+
+/**
+ * Build the protocol-independent WebSocket data plane. Tests can drive
+ * receive/close directly; the production handler supplies WebSocketPair's
+ * send/bufferedAmount/close operations.
+ */
+export function createWsDispatcher(options = {}) {
+  const pathname = options.pathname || '/';
+  const protocol = options.protocol || protocolForPath(pathname);
+  const env = options.env || {};
+  const queue = makeQueue(options.queueLimit || CONFIG.queueLimit);
+  const send = options.send || (() => {});
+  const bufferedAmount = options.bufferedAmount || (() => 0);
+  const closeSocket = options.onClose || (() => {});
+  const fetcher = options.out?.connect ? options.out : options.fetcher;
+  const proxy = env.PROXYIP || '';
+  const concurrentDials = options.concurrentDials || CONFIG.concurrentDials;
+  let session;
+  let socket;
+  let writer;
+  let reader;
+  let draining;
+  let downlinkTask;
+  let closed = false;
+  let closeReason;
+
+  const stop = reason => {
+    if (closed) return;
+    closed = true;
+    closeReason = reason;
+    queue.clear();
+    try { reader?.cancel(reason); } catch {}
+    try { writer?.releaseLock(); } catch {}
+    try { socket?.close(); } catch {}
+    try { closeSocket(reason); } catch {}
+  };
+
+  const sendWithBackpressure = async value => {
+    if (closed) throw closeReason || new Error('WebSocket is closed');
+    while (bufferedAmount() > CONFIG.highWaterMark) {
+      await delay(0);
+      if (closed) throw closeReason || new Error('WebSocket is closed');
+    }
+    send(value);
+  };
+
+  const startDownlink = () => {
+    if (downlinkTask) return;
+    reader = socket.readable.getReader();
+    downlinkTask = (async () => {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const encoded = session.encodeDownstream(toBytes(value));
+          if (encoded.length) await sendWithBackpressure(encoded);
+        }
+      } catch (error) {
+        if (!closed) stop(error);
+      } finally {
+        try { reader.releaseLock(); } catch {}
+        if (!closed) stop();
+      }
+    })();
+  };
+
+  const ensureSession = () => {
+    if (!protocol) throw new Error(`unsupported WebSocket pathname: ${pathname}`);
+    return session ||= createProtocolSession(protocol, env);
+  };
+
+  const connect = async (address, initialPayload) => {
+    if (!fetcher?.connect) throw new Error('connect unavailable');
+    socket = await dial(fetcher, address.host, address.port, proxy, concurrentDials);
+    writer = socket.writable.getWriter();
+    if (initialPayload.length) await writer.write(initialPayload);
+    startDownlink();
+  };
+
+  const process = async data => {
+    const current = ensureSession();
+    const result = current.feed(data);
+    if (result.response?.length) await sendWithBackpressure(result.response);
+    if (!socket && result.ready) await connect(result.address, result.payload);
+    else if (socket && result.payload.length) await writer.write(result.payload);
+  };
+
+  const drain = () => {
+    if (draining) return draining;
+    draining = (async () => {
+      try {
+        while (!closed) {
+          const data = queue.shift();
+          if (!data) break;
+          await process(data);
+        }
+      } catch (error) {
+        stop(error);
+        throw error;
+      } finally {
+        draining = null;
+      }
+    })();
+    return draining;
+  };
+
+  return {
+    protocol,
+    get closed() { return closed; },
+    get socket() { return socket; },
+    get downlink() { return downlinkTask; },
+    receive(data) {
+      if (closed) return Promise.reject(closeReason || new Error('WebSocket is closed'));
+      if (!queue.push(data)) {
+        const error = new Error('WebSocket upload queue limit exceeded');
+        stop(error);
+        return Promise.reject(error);
+      }
+      return drain();
+    },
+    async close(reason) {
+      stop(reason);
+      try { await downlinkTask; } catch {}
+    },
+    error(reason) { stop(reason instanceof Error ? reason : new Error(String(reason || 'WebSocket error'))); },
+  };
+}
+
+/** Handle a WebSocket request using protocol dispatch selected by pathname. */
+export async function ws(req, env = {}, out = {}) {
+  const pathname = new URL(req.url).pathname;
+  const protocol = protocolForPath(pathname);
+  if (!protocol) return new Response('unsupported WebSocket pathname', { status: 404 });
+  try {
+    validateProtocolConfig(protocol, env);
+  } catch (error) {
+    return new Response(`WebSocket protocol unavailable: ${error.message}`, { status: 404 });
+  }
+
+  let pair;
+  try {
+    pair = Object.values(new WebSocketPair());
+  } catch (error) {
+    return new Response(`WebSocket unavailable: ${error.message}`, { status: 500 });
+  }
+  const [client, server] = pair;
+  server.accept({ allowHalfOpen: true });
+  server.binaryType = 'arraybuffer';
+
+  const dispatcher = createWsDispatcher({
+    pathname,
+    env,
+    out: out.connect ? out : undefined,
+    fetcher: out.connect ? undefined : (req.fetcher || out),
+    send: value => server.send(value),
+    bufferedAmount: () => Number(server.bufferedAmount || 0),
+    onClose: () => { try { server.close(); } catch {} },
+  });
+
+  const receive = data => { void dispatcher.receive(data).catch(() => {}); };
+  server.addEventListener('message', event => receive(event.data));
+  server.addEventListener('close', () => { void dispatcher.close(); });
+  server.addEventListener('error', event => dispatcher.error(event));
+
+  try {
+    const early = decodeEarlyData(req.headers.get('sec-websocket-protocol'));
+    if (early?.length) receive(early);
+  } catch (error) {
+    dispatcher.error(error);
+  }
   return wsResponse(client);
 }
+
+export const handleWs = ws;
+export { CONFIG, protocolForPath };

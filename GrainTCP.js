@@ -18,7 +18,7 @@ export class GrainRelay {
 }
 
 export default { fetch: (req, env) => {
-  const makeDirect = (r, e) => ws(r, e);
+  const makeDirect = (r, e) => ws(r, e, { connect: sockConnect });
   return route(req, env, makeDirect, (r, e) => http(r, e));
 } };
 export { CFG };
