@@ -4,7 +4,7 @@ import { md5 } from '@noble/hashes/legacy.js';
 import { shake128 } from '@noble/hashes/sha3.js';
 import { decodeGostRequest, encodeGostResponse } from './frame/gost.mjs';
 import { uuidBytes } from './dial.mjs';
-import { createMuxRelay } from './mux-relay.mjs';
+
 import {
   COMMAND,
   KDF_SALT,
@@ -23,22 +23,19 @@ import { trojan, trojanKey } from './proto/trojan.mjs';
 import { trojanSS } from './proto/trojan-ss.mjs';
 import { vless } from './proto/vless.mjs';
 
-export const DEFAULT_VLESS_UUID = '2523c510-9ff0-415b-9582-93949bfae7e3';
+
 
 const PATH_PROTOCOLS = Object.freeze({
   '/': 'vless',
   '/lite': 'vless',
-  '/tj': 'trojan',
-  '/vm': 'vmess',
-  '/ss': 'ss',
-  '/ss2022': 'ss2022',
-  '/tss': 'trojan-ss',
-  '/gost': 'gost',
-  '/smux': 'smux',
-  '/singmux': 'sing-mux',
-  '/gost-mux': 'gost-mux',
-  '/v2mux': 'legacy-v2mux',
-  '/xudp': 'xudp-dns',
+  '/lite/': 'vless',
+  // Numeric paths only; do not expose protocol names in URLs.
+  '/1': 'trojan',
+  '/2': 'vmess',
+  '/3': 'ss',
+  '/4': 'ss2022',
+  '/5': 'trojan-ss',
+  '/6': 'gost',
 });
 
 const EMPTY = new Uint8Array(0);
@@ -91,6 +88,7 @@ function streamParser(parser, name) {
       const result = parser(pending);
       if (!result) return { ready: false, payload: EMPTY };
       protocolError(result, name);
+      if (result.udpDns) throw new Error('TCP only');
       ready = { address: addressFrom(result) };
       const payload = result.rest ? copy(result.rest) : EMPTY;
       pending = EMPTY;
@@ -105,7 +103,8 @@ function codecStream(codec) {
   return {
     feed(inputValue) {
       const result = codec.feed(bytes(inputValue));
-      if (!ready && result.status === 'ok') ready = { address: addressFrom(result.address) };
+      if (result.udpDns) throw new Error('TCP only');
+      if (!ready && result.address) ready = { address: addressFrom(result.address) };
       return {
         ready: Boolean(ready),
         address: ready?.address,
@@ -245,6 +244,7 @@ function vmessStream(env) {
         if (error?.code === 'truncated' || /truncated|short/i.test(error?.message || '')) return { ready: false, payload: EMPTY };
         throw error;
       }
+      if (parsed.command !== COMMAND.TCP) throw new Error('TCP only');
       const response = responseSession(parsed);
       reader = new VmessStreamDecoder({
         security: parsed.security,
@@ -291,6 +291,7 @@ function gostStream(env) {
       const decoded = decodeGostRequest(pending);
       if (!decoded) return { ready: false, payload: EMPTY };
       if (decoded.username !== username || decoded.password !== password) throw new Error('GOST authentication failed');
+      if (decoded.udp) throw new Error('TCP only');
       request = decoded;
       const rest = pending.subarray(decoded.next);
       pending = EMPTY;
@@ -305,26 +306,10 @@ function gostStream(env) {
   };
 }
 
-function muxStream(kind, env) {
-  const dial = env.__dial;
-  if (typeof dial !== 'function') throw new Error(`${kind} dial is not configured`);
-  const options = { uuid: env.VLESS_UUID || env.UUID || DEFAULT_VLESS_UUID, dial, username: env.GOST_USER, password: env.GOST_PASS, onOutput: env.__onOutput };
-  if (kind === 'legacy-v2mux') options.ss = { method: env.SS_METHOD, password: env.SS_PASSWORD };
-  if (kind === 'xudp-dns') options.dnsConnector = env.__dnsConnector;
-  const adapter = createMuxRelay(kind, options);
-  return {
-    mux: true,
-    feed(input) { return adapter.feed(input); },
-    async close() { return adapter.close(); },
-    async finish() { return adapter.finish(); },
-    encodeDownstream() { return EMPTY; },
-  };
-}
-
 export function createProtocolSession(name, env = {}) {
   switch (name) {
     case 'vless': {
-      const id = uuidBytes(env.VLESS_UUID || env.UUID || DEFAULT_VLESS_UUID);
+      const id = uuidBytes(env.VLESS_UUID || required(env, 'UUID'));
       return streamParser(vless(id), 'VLESS');
     }
     case 'trojan': {
@@ -336,6 +321,7 @@ export function createProtocolSession(name, env = {}) {
     case 'ss': {
       const method = required(env, 'SS_METHOD', 'Shadowsocks method');
       const password = required(env, 'SS_PASSWORD', 'Shadowsocks password');
+      if (method.toLowerCase() === 'none') throw new Error('SS requires AEAD');
       return codecStream(createLegacyServerCodec({ method, password }));
     }
     case 'ss2022': {
@@ -345,17 +331,11 @@ export function createProtocolSession(name, env = {}) {
     }
     case 'trojan-ss': {
       const password = required(env, 'TROJAN_SS_PASSWORD', 'Trojan+SS password');
-      const method = env.SS_METHOD || 'aes-128-gcm';
-      return codecStream(trojanSS({ method, trojanPassword: password, ssPassword: password }));
+      const method = env.TROJAN_SS_METHOD || 'aes-128-gcm';
+      return codecStream(trojanSS({ method, trojanPassword: required(env, 'TROJAN_PASSWORD'), ssPassword: password }));
     }
     case 'gost':
       return gostStream(env);
-    case 'smux':
-    case 'sing-mux':
-    case 'gost-mux':
-    case 'legacy-v2mux':
-    case 'xudp-dns':
-      return muxStream(name, env);
     default:
       throw new Error(`unsupported WebSocket protocol: ${name}`);
   }
@@ -367,4 +347,4 @@ export function validateProtocolConfig(name, env = {}) {
 }
 
 export { bytes as toBytes, concat };
-void COMMAND;
+

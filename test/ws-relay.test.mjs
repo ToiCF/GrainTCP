@@ -35,7 +35,7 @@ function socketFixture() {
 
 test('WebSocket pathname dispatcher selects every supported protocol', () => {
   assert.deepEqual(
-    ['/', '/tj', '/vm', '/ss', '/ss2022', '/tss', '/gost'].map(protocolForPath),
+    ['/', '/1', '/2', '/3', '/4', '/5', '/6'].map(protocolForPath),
     ['vless', 'trojan', 'vmess', 'ss', 'ss2022', 'trojan-ss', 'gost'],
   );
 });
@@ -62,13 +62,13 @@ test('VLESS keeps UUID authentication and accepts a fragmented first message', a
 });
 
 test('an unconfigured non-VLESS path is rejected without disabling VLESS', async () => {
-  const rejected = createWsDispatcher({ pathname: '/ss', env: {}, send() {} });
+  const rejected = createWsDispatcher({ pathname: '/3', env: {}, send() {} });
   await assert.rejects(() => rejected.receive(Uint8Array.of(1)), /not configured|configuration/i);
 
   const fixture = socketFixture();
   const working = createWsDispatcher({
     pathname: '/',
-    env: {},
+    env: {VLESS_UUID:uuid},
     out: { connect: () => fixture.socket },
     send() {},
     concurrentDials: 1,
@@ -127,9 +127,9 @@ test('SS2022 session emits a response without requiring an extra secret', () => 
 test('configured protocol sessions are real stream codecs', () => {
   const configs = [
     ['trojan', { TROJAN_PASSWORD: 'trojan' }],
-    ['ss', { SS_METHOD: 'none', SS_PASSWORD: 'legacy' }],
+    ['ss', { SS_METHOD: 'aes-128-gcm', SS_PASSWORD: 'legacy' }],
     ['ss2022', { SS2022_METHOD: '2022-blake3-aes-128-gcm', SS2022_PASSWORD: btoa(String.fromCharCode(...Uint8Array.from({ length: 16 }, (_, index) => index + 1))) }],
-    ['trojan-ss', { TROJAN_SS_PASSWORD: 'trojan-ss', SS_METHOD: 'none' }],
+    ['trojan-ss', { TROJAN_SS_PASSWORD: 'trojan-ss', TROJAN_PASSWORD: 'trojan' }],
     ['gost', { GOST_USER: 'user', GOST_PASS: 'pass' }],
   ];
   for (const [name, env] of configs) {
@@ -139,8 +139,8 @@ test('configured protocol sessions are real stream codecs', () => {
   }
 });
 
-test('VLESS UUID precedence is VLESS_UUID, UUID, then the historical ID', () => {
+test('VLESS UUID must be set explicitly on this canary', () => {
   assert.doesNotThrow(() => createProtocolSession('vless', { VLESS_UUID: uuid }));
   assert.doesNotThrow(() => createProtocolSession('vless', { UUID: uuid }));
-  assert.doesNotThrow(() => createProtocolSession('vless', {}));
+  assert.throws(() => createProtocolSession('vless', {}));
 });

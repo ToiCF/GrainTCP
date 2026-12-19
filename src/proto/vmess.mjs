@@ -242,6 +242,7 @@ function parseAddress(input, offset, end) {
   return { type, host, port, next: o + length };
 }
 function nonce12(base, counter) {
+  if (counter > 0xffff) fail('nonce exhausted', 'nonce');
   const source = view(base); if (source.length < 12) fail('nonce must be 12+ bytes', 'nonce');
   const out = new Uint8Array(12); put16(out, 0, counter & 0xffff); out.set(source.subarray(2, 12), 2); return out;
 }
@@ -375,13 +376,12 @@ function bodySeal(config, st, plain) {
   if (config.security === SECURITY.NONE) return copy(plain);
   const n = nonce12(config.iv, st.bodyCounter++); const c = config.security === SECURITY.AES_128_GCM
     ? seal(config.key, n, plain) : chacha20poly1305(chachaKey(config.key), n).encrypt(plain);
-  const length = new Uint8Array(2); put16(length, 0, c.length); return cat(length, c);
+  return c;
 }
 function bodyOpen(config, st, data) {
   if (config.security === SECURITY.NONE) return copy(data);
-  need(data, 0, 2, 'body length'); const length = get16(data, 0);
-  if (length < 16 || length + 2 !== data.length) fail('invalid body length', 'length');
-  const nonce = nonce12(config.iv, st.bodyCounter++); const cipherText = data.subarray(2);
+  if (data.length < CIPHER_OVERHEAD) fail('invalid body length', 'length');
+  const nonce = nonce12(config.iv, st.bodyCounter++); const cipherText = data;
   try { return config.security === SECURITY.AES_128_GCM ? open(config.key, nonce, cipherText) : chacha20poly1305(chachaKey(config.key), nonce).decrypt(cipherText); }
   catch (error) { fail(`AEAD authentication failed: ${error?.message || 'bad tag'}`, 'tag'); }
 }

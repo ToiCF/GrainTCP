@@ -32,7 +32,8 @@ const bindAbort = (request, session) => {
   };
 };
 const readAll = async (body, maxBytes) => {
-  const reader = (body || new ReadableStream()).getReader();
+  if (!body) throw new CarrierError(400, 'body required');
+  const reader = body.getReader();
   let output = new Uint8Array();
   try {
     for (;;) {
@@ -49,6 +50,8 @@ const readAll = async (body, maxBytes) => {
 };
 const modeOf = request => {
   const url = new URL(request.url);
+  const m = /^\/xh\/([a-zA-Z0-9_-]{16,64})(?:\/(\d+))?\/?$/.exec(url.pathname);
+  if (m) return m[2] !== undefined ? XHTTP.PACKET_UP : XHTTP.STREAM_UP;
   const mode = url.searchParams.get('mode') || request.headers.get('x-xhttp-mode') || request.headers.get('x-http-mode') || '';
   if (mode === XHTTP.STREAM_UP || mode === XHTTP.PACKET_UP) return mode;
   if (url.pathname.includes('/packet-up')) return XHTTP.PACKET_UP;
@@ -57,6 +60,8 @@ const modeOf = request => {
 };
 const pathMeta = request => {
   const pathname = new URL(request.url).pathname;
+  const native = /^\/xh\/([a-zA-Z0-9_-]{16,64})(?:\/(\d+))?\/?$/.exec(pathname);
+  if (native) return {session:native[1],seqText:native[2] || ''};
   const base = pathname.endsWith('/Tun') ? pathname.slice(0, -5) : pathname;
   const parts = base.split('/').filter(Boolean);
   const seqText = parts.length && /^\d+$/.test(parts.at(-1)) ? parts.pop() : '';
@@ -137,7 +142,7 @@ export function createHttpCarrier({
       const state = getSession(id);
       bindAbort(request, state);
       let output;
-      try { output = state.downStream || state.createDownload(); } catch (error) { return errorResponse(error); }
+      try { output = state.createDownload(); } catch (error) { return errorResponse(error); }
       const response = new Response(output, { status: 200, headers: responseHeaders(XHTTP.STREAM_UP) });
       if (state.closed) state.finishDownload(state.closeError);
       return response;
@@ -146,6 +151,9 @@ export function createHttpCarrier({
     if (!request.body) return new Response('body required', { status: 400 });
     let state = sessions.get(id);
     if (!state) state = getSession(id);
+    if (state.uploadAttached || state.inputMode === 'packet') return new Response(null,{status:409});
+    state.inputMode = 'stream';
+    state.uploadAttached = true;
     bindAbort(request, state);
     const reader = request.body.getReader();
     state.trackReader(reader);
@@ -171,7 +179,7 @@ export function createHttpCarrier({
     if (request.method === 'GET') {
       const state = sessions.get(id) || getSession(id);
       let output;
-      try { output = state.downStream || state.createDownload(); } catch (error) { return errorResponse(error); }
+      try { output = state.createDownload(); } catch (error) { return errorResponse(error); }
       return new Response(output, { status: 200, headers: responseHeaders(XHTTP.PACKET_UP) });
     }
     if (request.method !== 'POST' && request.method !== 'PUT') return new Response('method', { status: 405 });
@@ -179,13 +187,13 @@ export function createHttpCarrier({
     if (!/^\d+$/.test(seq || '')) return new Response('sequence required', { status: 400 });
     let state = sessions.get(id);
     if (!state) state = getSession(id);
-    bindAbort(request, state);
+    if (state.inputMode === 'stream') return new Response(null,{status:409});
+    state.inputMode = 'packet';
     try {
       const packet = await readAll(request.body, state.maxPendingBytes);
       await state.ingestPacket(Number(seq), packet);
       return new Response(null, { status: 200, headers: responseHeaders(XHTTP.PACKET_UP) });
     } catch (error) {
-      if (error instanceof CarrierError) return errorResponse(error);
       state.close(error, true);
       return errorResponse(error);
     }
@@ -202,7 +210,8 @@ export function createHttpCarrier({
     const output = state.createDownload();
     const response = new Response(output, { status: 200, headers: new Headers({ ...responseHeaders(XHTTP.STREAM_UP), 'Content-Type': 'application/grpc' }) });
     const decoder = new GunDecoder({ maxFrameLength: maxPendingBytes || 16 * 1024 * 1024, maxPayloadLength: maxPendingBytes || 16 * 1024 * 1024 });
-    const reader = (request.body || new ReadableStream()).getReader();
+    if (!request.body) { state.close(); return new Response(null, {status:400, headers:{'Content-Type':'application/grpc'}}); }
+    const reader = request.body.getReader();
     state.trackReader(reader);
     settle((async () => {
       try {
@@ -246,7 +255,8 @@ export function createHttpCarrier({
 
 let defaultCarrier;
 const carrierFor = (env = {}, out = {}) => {
-  const uuid = env.UUID || env.UUIDS || env.id || env.ID || '2523c510-9ff0-415b-9582-93949bfae7e3';
+  const uuid = env.VLESS_UUID || env.UUID;
+  if (!uuid) throw new CarrierError(503, 'missing VLESS credential');
   const connect = out.connect || env.connect || env.CONNECT || env.SOCKETS?.connect;
   if (!defaultCarrier || defaultCarrier.uuid !== uuid || defaultCarrier.connect !== connect) {
     defaultCarrier = createHttpCarrier({ uuid, connect });

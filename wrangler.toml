@@ -1,19 +1,19 @@
+# Build only. Use the pinned version uploader outside this directory to preserve existing bindings.
 name = "graintcp-cf"
 main = "GrainTCP.js"
 compatibility_date = "2026-08-01"
 workers_dev = true
+preview_urls = true
 keep_vars = true
-
 [vars]
-PROXYIP = "nrt.proxyip.cmliussss.net:443,proxyip.cmliussss.net:443"
-
+HOST = "cf.yom8.com"
+WORKER_ALIAS = "graintcp-cf-yom8.tangtianyu114514.workers.dev"
+WEB_PORTS = "80,443"
+SS_METHOD = "aes-128-gcm"
+SS2022_METHOD = "2022-blake3-aes-128-gcm"
+TROJAN_SS_METHOD = "aes-128-gcm"
 [durable_objects]
 bindings = [{ name = "RELAY", class_name = "GrainRelay" }]
-
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["GrainRelay"]
-
-[[routes]]
-pattern = "grain.example.com"
-custom_domain = true

@@ -82,11 +82,11 @@ test('sessionDirections exposes request length material separately from response
   assert.notDeepEqual([...directions.response.key], [...bodyKey]);
 });
 
-test('encrypted body chunks retain the inner body length', () => {
+test('encrypted body chunks carry a single length, as in sing-vmess AEADWriter', () => {
   for (const security of [SECURITY.AES_128_GCM, SECURITY.CHACHA20_POLY1305]) {
     const { writer } = makeChunkPair(security);
     const wire = writer.write(bytes(7, 0x44));
-    assert.equal(wire.length, 2 + 2 + 7 + 16, `security=${security}`);
+    assert.equal(wire.length, 2 + 7 + 16, `security=${security}`);
   }
 });
 

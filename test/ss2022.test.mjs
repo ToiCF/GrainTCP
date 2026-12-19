@@ -115,6 +115,17 @@ test('SS2022 emits a server response with request salt and chunks large writes',
   assert.equal(wire.length, 16 + (1 + 8 + 16 + 2 + 16) + (0xffff + 16) + (2 + 16 + 3 + 16));
 });
 
+test('SS2022 second write starts with a fresh encrypted length', () => {
+  const method='2022-blake3-aes-128-gcm';
+  const codec=createSS2022ServerCodec({method,psk:psk128,nowSec:()=>timestamp});
+  codec.feed(requestWire(method,psk128,salt128,timestamp,cat(addr(),Uint8Array.of(0,0,1))));
+  codec.encodeDownstream(Uint8Array.of(1));
+  const frame=codec.encodeDownstream(Uint8Array.of(3,4));
+  assert.equal(frame.length,18+2+16);
+  const key=deriveSessionKey2022(psk128,codec.responseSalt);
+  const nonce=new Uint8Array(12);nonce[0]=2;
+  assert.deepEqual(gcm(key,nonce).decrypt(frame.subarray(0,18)),Uint8Array.of(0,2));
+});
 assert.equal(blake3(utf8ToBytes('ss2022')).length, 32);
 void ProtocolError;
 void SS2022ServerCodec;

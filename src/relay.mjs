@@ -7,7 +7,7 @@ const CONFIG = Object.freeze({
   highWaterMark: 2 * 1024 * 1024,
   lowWaterMark: 512 * 1024,
   maxEarlyData: 8 * 1024,
-  concurrentDials: 4,
+  concurrentDials: 1,
 });
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -21,7 +21,7 @@ function makeQueue(limit) {
     push(value) {
       const data = toBytes(value);
       if (!data.length) return true;
-      if (size + data.length > limit) return false;
+      if (entries.length >= 1024 || size + data.length > limit) return false;
       entries.push(data);
       size += data.length;
       return true;
@@ -71,15 +71,16 @@ export function createWsDispatcher(options = {}) {
   let downlinkTask;
   let closed = false;
   let closeReason;
+  let preAuth = 0;
 
   const stop = reason => {
     if (closed) return;
     closed = true;
     closeReason = reason;
     queue.clear();
-    try { reader?.cancel(reason); } catch {}
+    try { reader?.cancel(reason)?.catch(()=>{}); } catch {}
     try { writer?.releaseLock(); } catch {}
-    try { socket?.close(); } catch {}
+    try { socket?.close()?.catch(()=>{}); } catch {}
     try { closeSocket(reason); } catch {}
   };
 
@@ -121,12 +122,14 @@ export function createWsDispatcher(options = {}) {
   const connect = async (address, initialPayload) => {
     if (!fetcher?.connect) throw new Error('connect unavailable');
     socket = await dial(fetcher, address.host, address.port, proxy, concurrentDials);
+    if (closed) { await socket.close(); return; }
     writer = socket.writable.getWriter();
     if (initialPayload.length) await writer.write(initialPayload);
     startDownlink();
   };
 
   const process = async data => {
+    if (!socket && (preAuth += data.byteLength) > 128 * 1024) throw new Error('oversize handshake');
     const current = ensureSession();
     const result = current.mux ? await current.feed(data) : current.feed(data);
     if (current.mux) {
@@ -211,9 +214,13 @@ export async function ws(req, env = {}, out = {}) {
     onClose: () => { try { server.close(); } catch {} },
   });
 
-  const receive = data => { void dispatcher.receive(data).catch(() => {}); };
+  const deadline = setTimeout(() => { if (!dispatcher.socket) dispatcher.error('handshake timeout'); }, 12000);
+  const receive = data => {
+    if (typeof data==='string') return dispatcher.error('binary only');
+    void dispatcher.receive(data).then(() => { if (dispatcher.socket) clearTimeout(deadline); }, () => clearTimeout(deadline));
+  };
   server.addEventListener('message', event => receive(event.data));
-  server.addEventListener('close', () => { void dispatcher.close(); });
+  server.addEventListener('close', () => { clearTimeout(deadline); void dispatcher.close(); });
   server.addEventListener('error', event => dispatcher.error(event));
 
   try {

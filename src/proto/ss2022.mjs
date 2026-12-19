@@ -170,7 +170,7 @@ export class SS2022ServerCodec {
       return concat(...frames);
     }
     const frames = [];
-    this.#encodeResponseFrames(frames, payload, payload.length);
+    this.#encodeResponseFrames(frames, payload);
     return concat(...frames);
   }
 

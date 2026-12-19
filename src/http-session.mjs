@@ -191,8 +191,9 @@ export class HttpSession {
     if (this.closed) throw this.closeError || new CarrierError(499, 'session closed');
     if (!this.initialized) {
       this.header = concat(this.header, chunk);
-      if (this.header.length > this.maxHeaderBytes) throw new CarrierError(413, 'VLESS header too large');
       const parsed = this.parse(this.header);
+      const headerBytes = this.header.length - (parsed?.rest?.length || 0);
+      if (!parsed?.err && headerBytes > this.maxHeaderBytes) throw new CarrierError(413, 'VLESS header too large');
       if (!parsed) return false;
       if (parsed.err === 'auth') throw new CarrierError(401, 'invalid UUID');
       if (parsed.err) throw new CarrierError(400, `invalid VLESS ${parsed.err}`);
@@ -215,6 +216,7 @@ export class HttpSession {
       socket = await this.connect({ hostname: parsed.host, port: parsed.port });
       if (socket?.opened) await socket.opened;
       if (!socket?.readable?.getReader || !socket?.writable?.getWriter) throw new Error('invalid socket');
+      if (this.closed) throw new CarrierError(499, 'session closed');
       this.socket = socket;
       this.writer = socket.writable.getWriter();
       this.targetReader = socket.readable.getReader();

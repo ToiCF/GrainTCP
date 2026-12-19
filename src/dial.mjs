@@ -24,6 +24,7 @@ export const raceSprout = (f, h, p, concur = 4) => {
 
 export const dial = async (f, h, p, rawProxy, concur = 4) => {
   try { return await raceSprout(f, h, p, concur); } catch (e) {
+    if (e?.code === 'DESTINATION_DENIED' || e?.errors?.some(x=>x?.code==='DESTINATION_DENIED') || p!==443) throw e;
     const ps = proxyList(rawProxy); if (!ps.length) throw e;
     let last = e;
     for (let i = 0; i < ps.length; i += concur) {
